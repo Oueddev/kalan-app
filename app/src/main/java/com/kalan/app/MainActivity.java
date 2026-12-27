@@ -28,7 +28,7 @@ import java.util.List;
 
 public class MainActivity extends Activity {
 
-    private static final String START_URL = "https://kalan-p9q.pages.dev/";
+    private static final String START_URL = "https://kalanbf.pages.dev/?v=22";
     private static final int REQ_FILE = 4101;
     private static final int REQ_PERMS = 4102;
     private static final int REQ_STARTUP_PERMS = 4103;
@@ -63,7 +63,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setSupportMultipleWindows(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -150,11 +150,8 @@ public class MainActivity extends Activity {
             }
         });
 
-        if (savedInstanceState != null) {
-            web.restoreState(savedInstanceState);
-        } else {
-            web.loadUrl(START_URL);
-        }
+        web.clearCache(true);
+        web.loadUrl(START_URL);
 
         askStartupPermissions();
     }
