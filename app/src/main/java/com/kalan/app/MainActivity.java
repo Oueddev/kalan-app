@@ -5,23 +5,37 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,10 +46,31 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 4101;
     private static final int REQ_PERMS = 4102;
     private static final int REQ_STARTUP_PERMS = 4103;
+    private static final long LOAD_TIMEOUT_MS = 25000L;
+    private static final int CREAM = Color.rgb(250, 249, 243);
+    private static final int GREEN = Color.rgb(11, 107, 58);
+    private static final int INK = Color.rgb(17, 34, 51);
 
     private WebView web;
+    private ProgressBar progress;
+    private View errorView;
+    private TextView errorTitle;
+    private TextView errorText;
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingPermissionRequest;
+    private boolean pageFinished = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private final Runnable loadTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (!pageFinished) {
+                logError("delai de chargement depasse");
+                showError("Le chargement prend trop de temps",
+                        "La connexion est lente ou interrompue. Vérifiez votre réseau puis réessayez.");
+            }
+        }
+    };
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -43,20 +78,30 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.rgb(250, 249, 243));
+        root.setBackgroundColor(CREAM);
 
         web = new WebView(this);
         web.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(web);
+
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(4)));
+        progress.setMax(100);
+        progress.setVisibility(View.GONE);
+        root.addView(progress);
+
+        errorView = buildErrorView();
+        root.addView(errorView);
+
         setContentView(root);
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setAllowFileAccess(true);
+        s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
@@ -76,14 +121,74 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                pageFinished = false;
+                showLoading();
+                handler.removeCallbacks(loadTimeout);
+                handler.postDelayed(loadTimeout, LOAD_TIMEOUT_MS);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pageFinished = true;
+                handler.removeCallbacks(loadTimeout);
+                hideLoading();
+                hideError();
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) {
-                    showOffline();
+                if (request != null && request.isForMainFrame()) {
+                    pageFinished = true;
+                    handler.removeCallbacks(loadTimeout);
+                    hideLoading();
+                    logError("erreur reseau");
+                    showError("Pas de connexion",
+                            "Kalan a besoin d'Internet pour lire vos cours et répondre. Vérifiez votre connexion puis réessayez.");
                 }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                if (request != null && request.isForMainFrame() && errorResponse != null
+                        && errorResponse.getStatusCode() >= 400) {
+                    pageFinished = true;
+                    handler.removeCallbacks(loadTimeout);
+                    hideLoading();
+                    logError("erreur http " + errorResponse.getStatusCode());
+                    showError("Le service ne répond pas",
+                            "Le serveur de Kalan a renvoyé une erreur (" + errorResponse.getStatusCode()
+                                    + "). Réessayez dans un instant.");
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Le moteur d'affichage s'est arrêté (manque de mémoire le plus souvent).
+                // On évite le plantage de l'application et on propose de recharger.
+                if (view != null) {
+                    ViewGroup parent = (ViewGroup) view.getParent();
+                    if (parent != null) parent.removeView(view);
+                    view.destroy();
+                }
+                web = null;
+                pageFinished = true;
+                handler.removeCallbacks(loadTimeout);
+                hideLoading();
+                logError("moteur d affichage arrete");
+                showError("L'affichage s'est arrêté",
+                        "Par manque de mémoire, l'écran de Kalan s'est arrêté. Touchez Réessayer pour le relancer.");
+                return true;
             }
         });
 
         web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                progress.setProgress(newProgress);
+                if (newProgress < 100) progress.setVisibility(View.VISIBLE);
+            }
+
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (filePathCallback != null) {
@@ -151,9 +256,108 @@ public class MainActivity extends Activity {
         });
 
         web.clearCache(true);
+        pageFinished = false;
+        showLoading();
+        handler.postDelayed(loadTimeout, LOAD_TIMEOUT_MS);
         web.loadUrl(START_URL);
 
         askStartupPermissions();
+    }
+
+    private int dp(int value) {
+        float d = getResources().getDisplayMetrics().density;
+        return Math.round(value * d);
+    }
+
+    private View buildErrorView() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(CREAM);
+        int pad = dp(24);
+        box.setPadding(pad, pad, pad, pad);
+        box.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        errorTitle = new TextView(this);
+        errorTitle.setTextColor(GREEN);
+        errorTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        errorTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        errorTitle.setGravity(Gravity.CENTER);
+        box.addView(errorTitle);
+
+        errorText = new TextView(this);
+        errorText.setTextColor(INK);
+        errorText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        errorText.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.topMargin = dp(10);
+        tp.bottomMargin = dp(22);
+        errorText.setLayoutParams(tp);
+        box.addView(errorText);
+
+        Button retry = new Button(this);
+        retry.setText("Réessayer");
+        retry.setAllCaps(false);
+        retry.setTextColor(Color.WHITE);
+        retry.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        retry.setBackgroundColor(GREEN);
+        retry.setPadding(dp(28), dp(14), dp(28), dp(14));
+        retry.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                retryLoad();
+            }
+        });
+        box.addView(retry);
+
+        box.setVisibility(View.GONE);
+        return box;
+    }
+
+    private void showLoading() {
+        if (progress != null) {
+            progress.setProgress(0);
+            progress.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void hideLoading() {
+        if (progress != null) progress.setVisibility(View.GONE);
+    }
+
+    private void showError(String title, String message) {
+        errorTitle.setText(title);
+        errorText.setText(message);
+        errorView.setVisibility(View.VISIBLE);
+        if (web != null) web.setVisibility(View.GONE);
+    }
+
+    private void hideError() {
+        if (errorView != null) errorView.setVisibility(View.GONE);
+        if (web != null) web.setVisibility(View.VISIBLE);
+    }
+
+    private void retryLoad() {
+        hideError();
+        pageFinished = false;
+        showLoading();
+        handler.removeCallbacks(loadTimeout);
+        handler.postDelayed(loadTimeout, LOAD_TIMEOUT_MS);
+        if (web == null) {
+            recreate();
+            return;
+        }
+        web.loadUrl(START_URL);
+    }
+
+    private void logError(String context) {
+        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (debuggable) {
+            // Aucune donnee personnelle dans ce journal, et rien du tout en version diffuse.
+            Log.e("Kalan", "Erreur de chargement : " + context);
+        }
     }
 
     private boolean handleUrl(Uri uri) {
@@ -216,9 +420,6 @@ public class MainActivity extends Activity {
         List<String> ask = new ArrayList<>();
         if (!hasPerm(Manifest.permission.CAMERA)) ask.add(Manifest.permission.CAMERA);
         if (!hasPerm(Manifest.permission.RECORD_AUDIO)) ask.add(Manifest.permission.RECORD_AUDIO);
-        if (Build.VERSION.SDK_INT >= 33 && !hasPerm("android.permission.POST_NOTIFICATIONS")) {
-            ask.add("android.permission.POST_NOTIFICATIONS");
-        }
         if (!ask.isEmpty()) {
             requestPermissions(ask.toArray(new String[0]), REQ_STARTUP_PERMS);
         }
@@ -274,21 +475,20 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    public void onBackPressed() {
-        if (web != null && web.canGoBack()) web.goBack();
-        else super.onBackPressed();
+    protected void onDestroy() {
+        handler.removeCallbacks(loadTimeout);
+        super.onDestroy();
     }
 
-    private void showOffline() {
-        String html = "<!doctype html><html lang='fr'><head><meta charset='utf-8'>"
-                + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                + "<style>html,body{margin:0;height:100%;background:#faf9f3;font-family:sans-serif;color:#123}"
-                + ".box{height:100%;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px}"
-                + "h1{color:#0b6b3a;font-size:24px;margin:0 0 10px}p{margin:0 0 22px;font-size:17px;color:#333}"
-                + "a{display:inline-block;background:#0b6b3a;color:#fff;text-decoration:none;padding:14px 28px;border-radius:14px;font-size:18px}</style></head>"
-                + "<body><div class='box'><div><h1>Pas de connexion</h1>"
-                + "<p>Kalan a besoin d'Internet pour lire vos cours et r\u00e9pondre.<br>V\u00e9rifiez votre connexion puis r\u00e9essayez.</p>"
-                + "<a href='" + START_URL + "'>R\u00e9essayer</a></div></div></body></html>";
-        web.loadDataWithBaseURL(START_URL, html, "text/html", "utf-8", null);
+    @Override
+    public void onBackPressed() {
+        if (web != null && web.canGoBack()) {
+            web.goBack();
+            return;
+        }
+        if (errorView != null && errorView.getVisibility() != View.VISIBLE && web != null) {
+            // un appui arrière sur l'accueil ne doit pas fermer l'application par erreur de chargement
+        }
+        super.onBackPressed();
     }
 }
