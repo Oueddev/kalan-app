@@ -1,0 +1,52 @@
+name: Test sur appareil Kalan
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Telecharger l APK release publie
+        run: curl -fsSL -o kalan.apk https://raw.githubusercontent.com/Oueddev/kalan-app/main/kalan-1.0.2.apk
+      - name: Activer KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Parcours sur emulateur Android (installation, rotation, coupure reseau, retour, logs)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install -r kalan.apk
+            adb logcat -c
+            adb shell am start -W -n com.kalan.app/.MainActivity
+            sleep 25
+            echo "--- activite au premier plan ---"
+            adb shell dumpsys activity activities | grep -E "ResumedActivity" | head -5 || true
+            echo "--- rotation ecran ---"
+            adb shell settings put system accelerometer_rotation 0
+            adb shell settings put system user_rotation 1
+            sleep 3
+            adb shell settings put system user_rotation 0
+            sleep 3
+            echo "--- coupure reseau ---"
+            adb shell svc wifi disable
+            adb shell svc data disable
+            sleep 8
+            echo "--- retour arriere puis relance ---"
+            adb shell input keyevent 4
+            sleep 2
+            adb shell am start -n com.kalan.app/.MainActivity
+            sleep 20
+            adb shell svc wifi enable
+            adb shell svc data enable
+            sleep 15
+            echo "--- plantages et erreurs ---"
+            adb logcat -d *:E | grep -E "AndroidRuntime|FATAL EXCEPTION|com.kalan.app" | tail -40 || true
+            echo "--- fin ---"
