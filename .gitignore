@@ -1,0 +1,6 @@
+# Secrets de signature : ne jamais versionner
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pepk
