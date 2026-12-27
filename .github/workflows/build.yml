@@ -20,17 +20,36 @@ jobs:
       - name: Precharger le SDK Android
         run: |
           yes | sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
-      - name: Publier l APK dans le depot
+      - name: Preparer la cle de signature
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk kalan-1.0.1.apk
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/kalan-release.p12"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/kalan-release.p12" >> "$GITHUB_ENV"
+      - name: Build release APK et AAB
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: gradle assembleRelease bundleRelease --no-daemon --stacktrace
+      - name: Verifier la signature release
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          echo "--- contenu ---"
+          unzip -l "$APK" | grep -E "classes.*dex|resources.arsc|lib/" || true
+          ls -lh "$APK" app/build/outputs/bundle/release/app-release.aab
+      - name: Publier APK et AAB dans le depot
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk kalan-1.0.2.apk
+          cp app/build/outputs/bundle/release/app-release.aab kalan-1.0.2.aab
           git config user.name "Kalan Bot"
           git config user.email "actions@users.noreply.github.com"
-          git add kalan-1.0.1.apk
-          git commit -m "APK Kalan 1.0.1 [skip ci]"
+          git add kalan-1.0.2.apk kalan-1.0.2.aab
+          git commit -m "APK et AAB Kalan 1.0.2 signes release [skip ci]"
           git push
       - uses: actions/upload-artifact@v4
         with:
-          name: kalan-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: kalan-release
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
